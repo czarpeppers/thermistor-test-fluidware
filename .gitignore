@@ -1,0 +1,35 @@
+
+# STM32CubeIDE build output
+Debug/
+Release/
+
+# Common compiled artifacts
+*.o
+*.obj
+*.d
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.su
+
+# Temporary files
+*.tmp
+*.bak
+*~
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# VS Code local workspace settings
+.vscode/
+
+# VS Code workspace files
+*.code-workspace
+
+# CubeIDE workspace-specific metadata
+.metadata/
