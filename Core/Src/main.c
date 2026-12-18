@@ -26,12 +26,21 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+// ERROR STATE
+typedef enum
+{ // I think these are mainly for specifying the number of blinks for the LED(?)
+	ERR_NONE = 0,
+	ERR_ADC_INIT = 1,
+	ERR_ADC_CAL = 2,
+	ERR_ADC_CONV = 3,
+	ERR_UART_TX = 4,
+	ERR_SENSOR = 5
+} ErrorCode_t;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define READ_DELAY 1000
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -45,6 +54,9 @@ ADC_HandleTypeDef hadc1;
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
+
+
+// DATA VARIABLES
 uint16_t adc_value;
 //uint8_t tx_buffer[2];
 
@@ -56,6 +68,8 @@ static void MX_GPIO_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
+static void Error_Indicate(ErrorCode_t error);
+static void Error_Fatal(ErrorCode_t error);
 static uint16_t ADC_Read(void);
 static void telemetry_Transmit(uint16_t raw_value);
 /* USER CODE END PFP */
@@ -97,7 +111,11 @@ int main(void)
   MX_ADC1_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
-  HAL_ADCEx_Calibration_Start(&hadc1);
+  if (HAL_ADCEx_Calibration_Start(&hadc1) != HAL_OK)
+  {
+	  HAL_ADC_Stop(&hadc1);
+	  Error_Fatal(ERR_ADC_CAL);
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -105,11 +123,13 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-	  adc_value = ADC_Read();
+	  ADC_Read();
 	  telemetry_Transmit(adc_value);
 
-	  HAL_Delay(1000);
+	  HAL_Delay(READ_DELAY);
     /* USER CODE BEGIN 3 */
+
+    
   }
   /* USER CODE END 3 */
 }
@@ -243,42 +263,101 @@ static void MX_USART1_UART_Init(void)
   */
 static void MX_GPIO_Init(void)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
 /* USER CODE BEGIN MX_GPIO_Init_1 */
 /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin : PC13 */
+  GPIO_InitStruct.Pin = GPIO_PIN_13;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
 /* USER CODE BEGIN MX_GPIO_Init_2 */
 /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
+static void Error_Indicate(ErrorCode_t error)
+{
+	// Blink LED for number of times corresponding to error
+	for (uint8_t i = 0; i < (uint8_t)error; i++)
+	{
+		HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+
+		HAL_Delay(150);
+
+		HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+
+		HAL_Delay(150);
+	}
+
+	HAL_Delay(1500);
+}
+
+static void Error_Fatal(ErrorCode_t error)
+{
+	while (1)
+	{
+		Error_Indicate(error);
+	}
+}
+
 static uint16_t ADC_Read(void)
 {
 	uint16_t value = 0;
 
-	HAL_ADC_Start(&hadc1); // Begin conversion
+	// Begin conversion
+	if (HAL_ADC_Start(&hadc1) != HAL_OK)
+	{
+		Error_Indicate(ERR_ADC_CONV);
+		return 0; // having it still return 0 might be an issue, this is where the pointer version would be beneficial
+	}
 
-	if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK)
+	// Conversion polling; error check
+	if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK) // Check for HAL error
 	{
 		value = (uint16_t)HAL_ADC_GetValue(&hadc1); // Read the digital conversion result
 	}
+	else
+	{
+		HAL_ADC_Stop(&hadc1); // Stop ADC
+		Error_Indicate(ERR_ADC_CONV); // Indicate conversion error
+	}
 
-	HAL_ADC_Stop(&hadc1); // Disable ADC
-	return value;
+	// Disable ADC
+	if (HAL_ADC_Stop(&hadc1) != HAL_OK)
+	{
+		Error_Indicate(ERR_ADC_CONV);
+		return 0;
+	}
+
+	return value; // At some point I should try using a pointer for this instead for pointer concept solidification
 }
 
 static void telemetry_Transmit(uint16_t raw_value)
 {
 	uint8_t tx_buffer[2];
 	// Pack as little-endian binary
-	tx_buffer[0] = (uint8_t)(adc_value & 0xFF); // why is the '& 0xFF' used?
-	tx_buffer[1] = (uint8_t)((adc_value) & 0xFF);
-	// Transit the 2 bytes that make up the packet, and only those 2
-	HAL_UART_Transmit(&huart1, tx_buffer, 2, 100); // last 2 parameters are NUM OF BYTES and TIMEOUT (ms) respectively
 
+	// Pack raw value into array(?) compatible with UART transmission
+	tx_buffer[0] = (uint8_t)(adc_value & 0xFF); // why is the '& 0xFF' used?
+	tx_buffer[1] = (uint8_t)((adc_value >> 8) & 0xFF); // I still need cnz for bitwise operations
+
+	// Transit the 2 bytes that make up the packet, and only those 2
+	if (HAL_UART_Transmit(&huart1, tx_buffer, 2, 100) != HAL_OK) // last 2 parameters are NUM OF BYTES and TIMEOUT (ms) respectively
+	{
+		Error_Indicate(ERR_UART_TX);
+	}
 	// I would like to add some kind of 'packet number' increment thing, and maybe some kind of state variable later on.
 }
 
@@ -295,6 +374,7 @@ void Error_Handler(void)
   __disable_irq();
   while (1)
   {
+	  // I'd like to learn what I can do with this.
   }
   /* USER CODE END Error_Handler_Debug */
 }
